@@ -207,43 +207,16 @@ class HeloWriteTextArea(TextArea):
                 self.move_cursor(result.end_location)
             return True
         # No selection: try word at cursor
-        try:
-            row, col = self.cursor_location
-            line = self.document[row]
-        except Exception:
+        word_range = self._word_range_at_cursor()
+        if word_range is None:
             return False
-        if not line:
-            return False
-        effective_col = col
-        if effective_col >= len(line):
-            if (
-                effective_col == len(line)
-                and len(line) > 0
-                and self._is_word_char(line[-1])
-            ):
-                effective_col = len(line) - 1
-            else:
-                return False
-        if effective_col < 0 or effective_col >= len(line):
-            return False
-        if not self._is_word_char(line[effective_col]):
-            return False
-        left = effective_col
-        while left > 0 and self._is_word_char(line[left - 1]):
-            left -= 1
-        right = effective_col
-        while right < len(line) and self._is_word_char(line[right]):
-            right += 1
-        if left == right:
-            return False
-        word = line[left:right]
+        row, left, right = word_range
+        word = self.document[row][left:right]
         if not word:
             return False
         wrapped = f"[{word}]({url})"
-        start_loc = (row, left)
-        end_loc = (row, right)
         result = self.replace(
-            wrapped, start_loc, end_loc, maintain_selection_offset=False
+            wrapped, (row, left), (row, right), maintain_selection_offset=False
         )
         if result is not None:
             self.move_cursor(result.end_location)
@@ -300,6 +273,36 @@ class HeloWriteTextArea(TextArea):
             and len(text) >= 2 * len(delimiter)
         )
 
+    @staticmethod
+    def _surrounding_delimiter_width(
+        line: str, left: int, right: int, delimiter: str
+    ) -> Optional[int]:
+        """Return delimiter width if ``line[left:right]`` is wrapped by it.
+
+        The single ``*`` case additionally requires that the wrapping asterisks
+        are not part of a ``**`` pair, so italic toggling never unwraps bold.
+        """
+        if delimiter == "*":
+            if (
+                left >= 1
+                and right + 1 <= len(line)
+                and line[left - 1 : left] == "*"
+                and line[right : right + 1] == "*"
+                and (left - 2 < 0 or line[left - 2] != "*")
+                and (right + 1 >= len(line) or line[right + 1] != "*")
+            ):
+                return 1
+            return None
+        dlen = len(delimiter)
+        if (
+            left >= dlen
+            and right + dlen <= len(line)
+            and line[left - dlen : left] == delimiter
+            and line[right : right + dlen] == delimiter
+        ):
+            return dlen
+        return None
+
     def _toggle_wrap(self, delimiter: str) -> bool:
         """Toggle wrapping of selection or word at cursor with delimiter.
 
@@ -343,65 +346,19 @@ class HeloWriteTextArea(TextArea):
                     line = self.document[row]
                 except Exception:
                     line = ""
-                left_col = start[1]
-                right_col = end[1]
-                if delimiter == "**":
-                    if (
-                        left_col >= 2
-                        and right_col + 2 <= len(line)
-                        and line[left_col - 2 : left_col] == "**"
-                        and line[right_col : right_col + 2] == "**"
-                    ):
-                        unwrap_start = (row, left_col - 2)
-                        unwrap_end = (row, right_col + 2)
-                        result = self.replace(
-                            selected_text,
-                            unwrap_start,
-                            unwrap_end,
-                            maintain_selection_offset=False,
-                        )
-                        if result is not None:
-                            self.move_cursor(result.end_location)
-                        return True
-                elif delimiter == "*":
-                    if (
-                        left_col >= 1
-                        and right_col + 1 <= len(line)
-                        and line[left_col - 1 : left_col] == "*"
-                        and line[right_col : right_col + 1] == "*"
-                        and (left_col - 2 < 0 or line[left_col - 2] != "*")
-                        and (right_col + 1 >= len(line) or line[right_col + 1] != "*")
-                    ):
-                        unwrap_start = (row, left_col - 1)
-                        unwrap_end = (row, right_col + 1)
-                        result = self.replace(
-                            selected_text,
-                            unwrap_start,
-                            unwrap_end,
-                            maintain_selection_offset=False,
-                        )
-                        if result is not None:
-                            self.move_cursor(result.end_location)
-                        return True
-                else:
-                    dlen = len(delimiter)
-                    if (
-                        left_col >= dlen
-                        and right_col + dlen <= len(line)
-                        and line[left_col - dlen : left_col] == delimiter
-                        and line[right_col : right_col + dlen] == delimiter
-                    ):
-                        unwrap_start = (row, left_col - dlen)
-                        unwrap_end = (row, right_col + dlen)
-                        result = self.replace(
-                            selected_text,
-                            unwrap_start,
-                            unwrap_end,
-                            maintain_selection_offset=False,
-                        )
-                        if result is not None:
-                            self.move_cursor(result.end_location)
-                        return True
+                dlen = self._surrounding_delimiter_width(
+                    line, start[1], end[1], delimiter
+                )
+                if dlen is not None:
+                    result = self.replace(
+                        selected_text,
+                        (row, start[1] - dlen),
+                        (row, end[1] + dlen),
+                        maintain_selection_offset=False,
+                    )
+                    if result is not None:
+                        self.move_cursor(result.end_location)
+                    return True
 
             # Otherwise wrap selection
             wrapped = f"{delimiter}{selected_text}{delimiter}"
@@ -419,54 +376,17 @@ class HeloWriteTextArea(TextArea):
             except Exception:
                 line = ""
             word = line[left:right]
-            if delimiter == "**":
-                if (
-                    left >= 2
-                    and right + 2 <= len(line)
-                    and line[left - 2 : left] == "**"
-                    and line[right : right + 2] == "**"
-                ):
-                    unwrap_start = (row, left - 2)
-                    unwrap_end = (row, right + 2)
-                    result = self.replace(
-                        word, unwrap_start, unwrap_end, maintain_selection_offset=False
-                    )
-                    if result is not None:
-                        self.move_cursor(result.end_location)
-                    return True
-            elif delimiter == "*":
-                if (
-                    left >= 1
-                    and right + 1 <= len(line)
-                    and line[left - 1 : left] == "*"
-                    and line[right : right + 1] == "*"
-                    and (left - 2 < 0 or line[left - 2] != "*")
-                    and (right + 1 >= len(line) or line[right + 1] != "*")
-                ):
-                    unwrap_start = (row, left - 1)
-                    unwrap_end = (row, right + 1)
-                    result = self.replace(
-                        word, unwrap_start, unwrap_end, maintain_selection_offset=False
-                    )
-                    if result is not None:
-                        self.move_cursor(result.end_location)
-                    return True
-            else:
-                dlen = len(delimiter)
-                if (
-                    left >= dlen
-                    and right + dlen <= len(line)
-                    and line[left - dlen : left] == delimiter
-                    and line[right : right + dlen] == delimiter
-                ):
-                    unwrap_start = (row, left - dlen)
-                    unwrap_end = (row, right + dlen)
-                    result = self.replace(
-                        word, unwrap_start, unwrap_end, maintain_selection_offset=False
-                    )
-                    if result is not None:
-                        self.move_cursor(result.end_location)
-                    return True
+            dlen = self._surrounding_delimiter_width(line, left, right, delimiter)
+            if dlen is not None:
+                result = self.replace(
+                    word,
+                    (row, left - dlen),
+                    (row, right + dlen),
+                    maintain_selection_offset=False,
+                )
+                if result is not None:
+                    self.move_cursor(result.end_location)
+                return True
 
             wrapped = f"{delimiter}{word}{delimiter}"
             result = self.replace(
@@ -481,15 +401,8 @@ class HeloWriteTextArea(TextArea):
             row, col = self.cursor_location
         except Exception:
             return False
-        if delimiter == "**":
-            self.insert("****")
-            self.move_cursor((row, col + 2))
-        elif delimiter == "*":
-            self.insert("**")
-            self.move_cursor((row, col + 1))
-        else:
-            self.insert(f"{delimiter}{delimiter}")
-            self.move_cursor((row, col + len(delimiter)))
+        self.insert(f"{delimiter}{delimiter}")
+        self.move_cursor((row, col + len(delimiter)))
         return True
 
     def action_wrap_bold(self) -> None:
@@ -719,36 +632,27 @@ class HeloWriteTextArea(TextArea):
         if getattr(app, "language", "text") != "markdown":
             return
 
+        anchored_patterns = (
+            (self.MARKDOWN_HEADING_RE, "markdown_heading"),
+            (self.MARKDOWN_BLOCKQUOTE_RE, "markdown_blockquote"),
+            (self.MARKDOWN_LIST_RE, "markdown_list"),
+        )
+        inline_patterns = (
+            (self.MARKDOWN_IMAGE_RE, "markdown_image"),
+            (self.MARKDOWN_LINK_RE, "markdown_link"),
+            (self.MARKDOWN_CODE_RE, "markdown_code"),
+            (self.MARKDOWN_BOLD_RE, "markdown_bold"),
+            (self.MARKDOWN_ITALIC_RE, "markdown_italic"),
+            (self.MARKDOWN_STRIKETHROUGH_RE, "markdown_strikethrough"),
+        )
+
         for line_number, line in enumerate(self.text.splitlines()):
-            heading_match = self.MARKDOWN_HEADING_RE.match(line)
-            if heading_match:
-                self._append_highlight_span(
-                    line_number,
-                    line,
-                    heading_match.start(1),
-                    heading_match.end(1),
-                    "markdown_heading",
-                )
-
-            quote_match = self.MARKDOWN_BLOCKQUOTE_RE.match(line)
-            if quote_match:
-                self._append_highlight_span(
-                    line_number,
-                    line,
-                    quote_match.start(1),
-                    quote_match.end(1),
-                    "markdown_blockquote",
-                )
-
-            list_match = self.MARKDOWN_LIST_RE.match(line)
-            if list_match:
-                self._append_highlight_span(
-                    line_number,
-                    line,
-                    list_match.start(1),
-                    list_match.end(1),
-                    "markdown_list",
-                )
+            for pattern, token in anchored_patterns:
+                match = pattern.match(line)
+                if match:
+                    self._append_highlight_span(
+                        line_number, line, match.start(1), match.end(1), token
+                    )
 
             task_match = self.MARKDOWN_TASK_LIST_RE.match(line) if "[" in line else None
             if task_match:
@@ -760,59 +664,11 @@ class HeloWriteTextArea(TextArea):
                     "markdown_task",
                 )
 
-            for image_match in self.MARKDOWN_IMAGE_RE.finditer(line):
-                self._append_highlight_span(
-                    line_number,
-                    line,
-                    image_match.start(),
-                    image_match.end(),
-                    "markdown_image",
-                )
-
-            for link_match in self.MARKDOWN_LINK_RE.finditer(line):
-                self._append_highlight_span(
-                    line_number,
-                    line,
-                    link_match.start(),
-                    link_match.end(),
-                    "markdown_link",
-                )
-
-            for code_match in self.MARKDOWN_CODE_RE.finditer(line):
-                self._append_highlight_span(
-                    line_number,
-                    line,
-                    code_match.start(),
-                    code_match.end(),
-                    "markdown_code",
-                )
-
-            for bold_match in self.MARKDOWN_BOLD_RE.finditer(line):
-                self._append_highlight_span(
-                    line_number,
-                    line,
-                    bold_match.start(),
-                    bold_match.end(),
-                    "markdown_bold",
-                )
-
-            for italic_match in self.MARKDOWN_ITALIC_RE.finditer(line):
-                self._append_highlight_span(
-                    line_number,
-                    line,
-                    italic_match.start(),
-                    italic_match.end(),
-                    "markdown_italic",
-                )
-
-            for strike_match in self.MARKDOWN_STRIKETHROUGH_RE.finditer(line):
-                self._append_highlight_span(
-                    line_number,
-                    line,
-                    strike_match.start(),
-                    strike_match.end(),
-                    "markdown_strikethrough",
-                )
+            for pattern, token in inline_patterns:
+                for match in pattern.finditer(line):
+                    self._append_highlight_span(
+                        line_number, line, match.start(), match.end(), token
+                    )
 
         for match in self.MARKDOWN_CODEBLOCK_RE.finditer(self.text):
             start_offset = match.start()
@@ -865,6 +721,16 @@ class HeloWriteTextArea(TextArea):
             self._typewriter_center_scheduled = True
             self.call_after_refresh(self._center_cursor_typewriter)
 
+    def _remember_typewriter_state(self, target_scroll_y: float) -> None:
+        """Record cursor/scroll state so scroll_cursor_visible can preserve it."""
+        self._last_typewriter_center_state = {
+            "cursor": self.cursor_location,
+            "scroll_y": float(self.scroll_y),
+            "target": float(target_scroll_y),
+            "max_scroll_y": float(self.max_scroll_y),
+            "view_height": int(self.scrollable_content_region.height),
+        }
+
     def scroll_cursor_visible(self, *args, **kwargs):  # type: ignore[override]
         """Override to implement typewriter-mode centering.
 
@@ -893,13 +759,7 @@ class HeloWriteTextArea(TextArea):
                 # fmt: on
                     # User likely scrolled manually while cursor stayed on the same
                     # line. Respect that scroll position instead of forcing a recentre.
-                    self._last_typewriter_center_state = {
-                        "cursor": self.cursor_location,
-                        "scroll_y": float(self.scroll_y),
-                        "target": float(self.scroll_y),
-                        "max_scroll_y": float(self.max_scroll_y),
-                        "view_height": int(self.scrollable_content_region.height),
-                    }
+                    self._remember_typewriter_state(float(self.scroll_y))
                     self._typewriter_recently_preserved = False
                     self._write_typewriter_debug("manual_scroll_preserved")
                     self._clear_typewriter_hidden()
@@ -922,13 +782,7 @@ class HeloWriteTextArea(TextArea):
         # scroll position for a frame. Treat that frame as unstable and avoid
         # hide/schedule churn that would resolve to reveal_noop.
         if float(self.max_scroll_y) + 1e-6 < float(self.scroll_y):
-            self._last_typewriter_center_state = {
-                "cursor": self.cursor_location,
-                "scroll_y": float(self.scroll_y),
-                "target": float(self.scroll_y),
-                "max_scroll_y": float(self.max_scroll_y),
-                "view_height": int(vp),
-            }
+            self._remember_typewriter_state(float(self.scroll_y))
             self._clear_typewriter_hidden()
             return None
         if self._last_typewriter_center_state:
@@ -939,13 +793,7 @@ class HeloWriteTextArea(TextArea):
             if same_row:
                 target_scroll_y = self._get_typewriter_target_scroll_y()
                 if abs(float(self.scroll_y) - target_scroll_y) < 1e-6:
-                    self._last_typewriter_center_state = {
-                        "cursor": self.cursor_location,
-                        "scroll_y": float(self.scroll_y),
-                        "target": float(target_scroll_y),
-                        "max_scroll_y": float(self.max_scroll_y),
-                        "view_height": int(vp),
-                    }
+                    self._remember_typewriter_state(target_scroll_y)
                     self._clear_typewriter_hidden()
                     return None
         self._set_typewriter_hidden()
@@ -983,25 +831,13 @@ class HeloWriteTextArea(TextArea):
                 return
             target_scroll_y = self._get_typewriter_target_scroll_y()
             if abs(float(self.scroll_y) - target_scroll_y) < 1e-6:
-                self._last_typewriter_center_state = {
-                    "cursor": self.cursor_location,
-                    "scroll_y": float(self.scroll_y),
-                    "target": float(target_scroll_y),
-                    "max_scroll_y": float(self.max_scroll_y),
-                    "view_height": int(vp),
-                }
+                self._remember_typewriter_state(target_scroll_y)
                 self._clear_typewriter_hidden()
                 self._write_typewriter_debug("reveal_noop")
                 return
             self._write_typewriter_debug("center_start")
             self.scroll_y = target_scroll_y
-            self._last_typewriter_center_state = {
-                "cursor": self.cursor_location,
-                "scroll_y": float(self.scroll_y),
-                "target": float(target_scroll_y),
-                "max_scroll_y": float(self.max_scroll_y),
-                "view_height": int(vp),
-            }
+            self._remember_typewriter_state(target_scroll_y)
             self._typewriter_recently_preserved = False
             self._clear_typewriter_hidden()
             self._write_typewriter_debug("reveal")
@@ -1046,6 +882,18 @@ class HeloWriteTextArea(TextArea):
                 width, height = self.virtual_size
                 extra = vp // 2 + self.typewriter_bottom_slack_lines
                 self.virtual_size = Size(width, height + extra)
+
+    def _insert_paragraph_break(self, debug_source: str) -> None:
+        """Insert the Enter paragraph break, with typewriter centering/sound."""
+        self.insert("\n\n" if self.app.space_between_paragraphs else "\n")
+        if self.app.typewriter_mode:
+            self._set_typewriter_hidden()
+            self._write_typewriter_debug(debug_source)
+            self._schedule_typewriter_center()
+            if self.app.typewriter_sounds:
+                self.app.play_sound("newline")
+        else:
+            self.call_after_refresh(self.scroll_cursor_visible)
 
     async def _on_key(self, event):
         """Handle key presses, adding paragraph break on Enter."""
@@ -1138,17 +986,9 @@ class HeloWriteTextArea(TextArea):
                     self.insert(event.key)
 
             if event.key == "enter":
-                self.insert("\n\n" if self.app.space_between_paragraphs else "\n")
-                if self.app.typewriter_mode:
-                    self._set_typewriter_hidden()
-                    self._write_typewriter_debug(
-                        "snippet_enter" if trigger else "key_enter"
-                    )
-                    self._schedule_typewriter_center()
-                    if self.app.typewriter_sounds:
-                        self.app.play_sound("newline")
-                else:
-                    self.call_after_refresh(self.scroll_cursor_visible)
+                self._insert_paragraph_break(
+                    "snippet_enter" if trigger else "key_enter"
+                )
                 event.prevent_default()
                 event.stop()
                 return
@@ -1158,17 +998,9 @@ class HeloWriteTextArea(TextArea):
             return
 
         if event.key == "enter":
-            self.insert("\n\n" if self.app.space_between_paragraphs else "\n")
+            self._insert_paragraph_break("key_enter")
             event.prevent_default()
             event.stop()
-            if self.app.typewriter_mode:
-                self._set_typewriter_hidden()
-                self._write_typewriter_debug("key_enter")
-                self._schedule_typewriter_center()
-                if self.app.typewriter_sounds:
-                    self.app.play_sound("newline")
-            else:
-                self.call_after_refresh(self.scroll_cursor_visible)
             return
 
         if event.key == "backspace" and self.app.typewriter_mode:
