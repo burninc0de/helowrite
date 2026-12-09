@@ -3,8 +3,6 @@
 import logging
 import os
 import re
-from logging.handlers import RotatingFileHandler
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
@@ -15,25 +13,9 @@ from textual.geometry import Size
 from textual.widgets import TextArea
 
 from snippets import PLACEHOLDER_PATTERN
+from utils import configure_rotating_logger
 
 LOGGER = logging.getLogger("helowrite.typewriter")
-
-
-def _configure_typewriter_log(config_dir: Path) -> None:
-    """Attach a rotating file handler so debug lines land in user data."""
-    if any(isinstance(handler, RotatingFileHandler) for handler in LOGGER.handlers):
-        return
-    log_file = config_dir / "typewriter_debug.log"
-    try:
-        log_file.parent.mkdir(parents=True, exist_ok=True)
-        handler = RotatingFileHandler(
-            log_file, maxBytes=100_000, backupCount=1, encoding="utf-8"
-        )
-        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-        LOGGER.addHandler(handler)
-    except OSError:
-        # Logging is best-effort; failures surface on stderr via the root logger.
-        pass
 
 
 class HeloWriteTextArea(TextArea):
@@ -1040,7 +1022,9 @@ class HeloWriteTextArea(TextArea):
             vp = self.scrollable_content_region.height
             scroll_y = getattr(self, "scroll_y", "?")
             max_scroll_y = getattr(self, "max_scroll_y", "?")
-            _configure_typewriter_log(config.config_dir)
+            configure_rotating_logger(
+                LOGGER, config.config_dir / "typewriter_debug.log"
+            )
             LOGGER.info(
                 "source=%s cursor=(%d,%d) scroll_y=%s max_scroll_y=%s view_height=%d",
                 source,

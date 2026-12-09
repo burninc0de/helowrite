@@ -164,6 +164,36 @@ class HeloWrite(App):
         """Write text using UTF-8 so smart quotes are portable across tools."""
         path.write_text(text, encoding="utf-8")
 
+    def open_file(
+        self,
+        file_path: Path,
+        *,
+        restore_cursor: bool = False,
+        error_prefix: str = "Error loading file",
+    ) -> bool:
+        """Load a file into the editor, updating path/language/original text.
+
+        Returns True on success. Callers handle dirty-flag, status bar,
+        file-watcher, and recent-files bookkeeping that differ per surface.
+        """
+        self.file_path = file_path
+        self.language = detect_language(file_path)
+        editor = self.query_one("#editor", HeloWriteTextArea)
+        editor.language = None if self.language == "text" else self.language
+        try:
+            content = self.read_text_file(file_path, show_encoding_notice=True)
+        except Exception as e:
+            self.show_message(f"{error_prefix}: {e}")
+            return False
+        editor.load_text(content)
+        self._original_text = content
+        if restore_cursor:
+            editor.cursor_location = self._clamp_cursor(
+                self.config.get_last_cursor_position(), content
+            )
+        self.show_message(f"Loaded: {file_path}")
+        return True
+
     def _bind_keybindings(self) -> None:
         """Bind actions using user keybindings or defaults."""
         self.config.save_default_keybindings(self.DEFAULT_KEYBINDINGS)
@@ -355,18 +385,8 @@ class HeloWrite(App):
 
         if self.file_path:
             self.file_path = Path(self.file_path).resolve()
-            self.language = detect_language(self.file_path)
-            editor.language = None if self.language == "text" else self.language
             if self.file_path.exists():
-                try:
-                    content = self.read_text_file(
-                        self.file_path, show_encoding_notice=True
-                    )
-                    editor.load_text(content)
-                    self._original_text = content
-                    self.show_message(f"Loaded: {self.file_path}")
-                except Exception as e:
-                    self.show_message(f"Error loading file: {e}")
+                self.open_file(self.file_path)
 
         # Change to default working directory if configured
         # This only affects the file manager panels, not CLI-provided files
@@ -423,20 +443,12 @@ class HeloWrite(App):
 
         # Load file content (CLI file was loaded early; last file needs loading here)
         if self.file_path and self.file_path.exists():
-            try:
-                content = self.read_text_file(self.file_path, show_encoding_notice=True)
-                editor.load_text(content)
-                self._original_text = content
-                # Restore cursor position for auto-loaded last file
-                if (
-                    self.config.get_open_last_file()
-                    and str(self.file_path) == self.config.get_last_file_path()
-                ):
-                    saved_cursor = self.config.get_last_cursor_position()
-                    editor.cursor_location = self._clamp_cursor(saved_cursor, content)
-                self.show_message(f"Loaded: {self.file_path}")
-            except Exception as e:
-                self.show_message(f"Error loading file: {e}")
+            # Restore cursor position for auto-loaded last file
+            restore_cursor = (
+                self.config.get_open_last_file()
+                and str(self.file_path) == self.config.get_last_file_path()
+            )
+            self.open_file(self.file_path, restore_cursor=restore_cursor)
         else:
             self.show_message(
                 "HeloWrite - Ctrl+S:save, Ctrl+Q:quit, Ctrl+O:open, Ctrl+N:new, F1:help"
@@ -917,16 +929,7 @@ class HeloWrite(App):
                 return
 
         # Open the file
-        file_path_obj = Path(file_path)
-        self.file_path = file_path_obj
-        self.language = detect_language(file_path_obj)
-        try:
-            content = self.read_text_file(file_path_obj, show_encoding_notice=True)
-            editor = self.query_one("#editor", HeloWriteTextArea)
-            editor.language = None if self.language == "text" else self.language
-            editor.load_text(content)
-            self._original_text = content
-            self.show_message(f"Loaded: {file_path}")
+        if self.open_file(Path(file_path), error_prefix="Error loading daily note"):
             self.is_dirty = False
             self.update_status()
             self._update_file_watcher()
@@ -935,8 +938,6 @@ class HeloWrite(App):
                 self.config.set_last_file_path(file_path)
             # Add to recent files
             self.config.add_recent_file(file_path)
-        except Exception as e:
-            self.show_message(f"Error loading daily note: {e}")
 
     def action_change_to_vault(self):
         """Change working directory to Obsidian vault path."""

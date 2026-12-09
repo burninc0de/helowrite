@@ -10,9 +10,6 @@ from textual.widgets import (
     Static,
 )
 
-from utils import detect_language
-from widgets import HeloWriteTextArea
-
 
 class RecentFilesScreen(ModalScreen):
     """Modal screen showing recent files for quick access."""
@@ -96,27 +93,12 @@ class RecentFilesScreen(ModalScreen):
                 if 0 <= selected < len(recent_files):
                     file_path = Path(recent_files[selected])
                     if file_path.exists():
-                        app.file_path = file_path
-                        app.language = detect_language(file_path)
-                        try:
-                            content = app.read_text_file(
-                                file_path, show_encoding_notice=True
-                            )
-                            editor = app.query_one("#editor", HeloWriteTextArea)
-                            editor.language = app.language
-                            editor.load_text(content)
-                            app._original_text = content
-                            app.show_message(f"Loaded: {file_path}")
+                        if app.open_file(file_path):
                             app.is_dirty = False
                             app.update_status()
-                        except Exception as e:
-                            app.show_message(f"Error loading file: {e}")
                     else:
                         app.show_message(f"File not found: {file_path}")
-                        # Remove from recent files
-                        app.config.add_recent_file(
-                            str(file_path)
-                        )  # This will remove it
+                        app.config.remove_recent_file(str(file_path))
             self.app.pop_screen()
         except Exception:
             pass

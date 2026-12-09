@@ -1,7 +1,9 @@
 """Utility functions for HeloWrite."""
 
+import logging
 import os
 import subprocess
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Optional
 
@@ -22,6 +24,22 @@ def read_text_with_fallback(path: Path) -> tuple[str, str]:
         return path.read_text(encoding="utf-8"), "utf-8"
     except UnicodeDecodeError:
         return path.read_text(encoding="cp1252"), "cp1252"
+
+
+def configure_rotating_logger(logger: logging.Logger, log_file: Path) -> None:
+    """Attach a rotating file handler to ``logger`` if it doesn't have one yet."""
+    if any(isinstance(handler, RotatingFileHandler) for handler in logger.handlers):
+        return
+    try:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(
+            log_file, maxBytes=100_000, backupCount=1, encoding="utf-8"
+        )
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        logger.addHandler(handler)
+    except OSError:
+        # Logging is best-effort; failures still surface on stderr via the root logger.
+        pass
 
 
 def has_nerd_fonts() -> bool:

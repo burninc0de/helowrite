@@ -5,9 +5,10 @@ import logging
 import os
 import subprocess
 from dataclasses import dataclass
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Literal, Optional
+
+from utils import configure_rotating_logger
 
 LOGGER = logging.getLogger("helowrite.git_sync")
 
@@ -31,27 +32,15 @@ async def run_git_push(file_path: Path) -> GitSyncResult:
 
     try:
         current_cmd = "git stash push"
-        try:
-            await _run_subprocess(
-                ["git", "stash", "push", "-m", "auto-stash before sync"], file_dir
-            )
-        except subprocess.CalledProcessError as e:
-            if not _has_no_local_changes(e):
-                raise
+        await _stash_push(file_dir, "auto-stash before sync")
 
         current_cmd = "git stash pop"
-        try:
-            await _run_subprocess(["git", "stash", "pop"], file_dir)
-        except subprocess.CalledProcessError as e:
-            if _has_no_stash_entries(e):
-                pass
-            else:
-                await _abort_merge_or_rebase(file_dir)
-                return GitSyncResult(
-                    "Git push aborted: conflicts detected when restoring stashed changes. Please resolve manually.",
-                    severity="error",
-                    timeout=10,
-                )
+        conflict = await _stash_pop_or_conflict(
+            file_dir,
+            "Git push aborted: conflicts detected when restoring stashed changes. Please resolve manually.",
+        )
+        if conflict is not None:
+            return conflict
 
         current_cmd = "git add"
         await _run_subprocess(["git", "add", file_name], file_dir)
@@ -62,7 +51,7 @@ async def run_git_push(file_path: Path) -> GitSyncResult:
                 ["git", "commit", "-m", f"Update {file_name}"], file_dir
             )
         except subprocess.CalledProcessError as e:
-            if _has_nothing_to_commit(e):
+            if _error_contains(e, "nothing to commit"):
                 return GitSyncResult("No changes to commit")
             raise
 
@@ -70,7 +59,9 @@ async def run_git_push(file_path: Path) -> GitSyncResult:
         try:
             await _run_subprocess(["git", "push"], file_dir)
         except subprocess.CalledProcessError as e:
-            if not _is_up_to_date(e):
+            if not _error_contains(
+                e, "Everything up-to-date", "Already up to date", "up to date"
+            ):
                 raise
 
         return GitSyncResult(f"Git push completed for {file_name}")
@@ -138,19 +129,15 @@ async def _run_git_pull_in_directory(
 
     try:
         current_cmd = "git stash push"
-        try:
-            await _run_subprocess(
-                ["git", "stash", "push", "-m", stash_message], repo_dir
-            )
-        except subprocess.CalledProcessError as e:
-            if not _has_no_local_changes(e):
-                raise
+        await _stash_push(repo_dir, stash_message)
 
         current_cmd = "git pull"
         try:
             await _run_subprocess(["git", "pull"], repo_dir)
         except subprocess.CalledProcessError as e:
-            if _is_up_to_date(e):
+            if _error_contains(
+                e, "Everything up-to-date", "Already up to date", "up to date"
+            ):
                 pass
             elif "There is no tracking information" in e.stderr:
                 await _set_upstream_and_pull(repo_dir)
@@ -158,14 +145,9 @@ async def _run_git_pull_in_directory(
                 raise
 
         current_cmd = "git stash pop"
-        try:
-            await _run_subprocess(["git", "stash", "pop"], repo_dir)
-        except subprocess.CalledProcessError as e:
-            if _has_no_stash_entries(e):
-                pass
-            else:
-                await _abort_merge_or_rebase(repo_dir)
-                return GitSyncResult(conflict_message, severity="error", timeout=10)
+        conflict = await _stash_pop_or_conflict(repo_dir, conflict_message)
+        if conflict is not None:
+            return conflict
 
         return GitSyncResult(
             success_message,
@@ -187,6 +169,29 @@ async def _run_git_pull_in_directory(
         error_msg = f"Error: {str(e)}"
         _write_log(error_msg)
         return GitSyncResult(error_msg, severity="error", timeout=10)
+
+
+async def _stash_push(repo_dir: Path, message: str) -> None:
+    """Stash local changes, tolerating a clean tree; other failures propagate."""
+    try:
+        await _run_subprocess(["git", "stash", "push", "-m", message], repo_dir)
+    except subprocess.CalledProcessError as e:
+        if not _error_contains(e, "No local changes to save"):
+            raise
+
+
+async def _stash_pop_or_conflict(
+    repo_dir: Path, conflict_message: str
+) -> Optional[GitSyncResult]:
+    """Restore the stash; return an error result on conflict, else None."""
+    try:
+        await _run_subprocess(["git", "stash", "pop"], repo_dir)
+    except subprocess.CalledProcessError as e:
+        if _has_no_stash_entries(e):
+            return None
+        await _abort_merge_or_rebase(repo_dir)
+        return GitSyncResult(conflict_message, severity="error", timeout=10)
+    return None
 
 
 async def _set_upstream_and_pull(repo_dir: Path) -> None:
@@ -243,53 +248,21 @@ def _error_details(error: subprocess.CalledProcessError) -> str:
     )
 
 
-def _has_no_local_changes(error: subprocess.CalledProcessError) -> bool:
-    return (
-        "No local changes to save" in error.stdout
-        or "No local changes to save" in error.stderr
-    )
+def _error_contains(error: subprocess.CalledProcessError, *phrases: str) -> bool:
+    """Return True if any phrase appears in the command's stdout or stderr."""
+    stdout = error.stdout or ""
+    stderr = error.stderr or ""
+    return any(phrase in stdout or phrase in stderr for phrase in phrases)
 
 
 def _has_no_stash_entries(error: subprocess.CalledProcessError) -> bool:
-    return "No stash entries found" in error.stderr
-
-
-def _has_nothing_to_commit(error: subprocess.CalledProcessError) -> bool:
-    return "nothing to commit" in error.stdout or "nothing to commit" in error.stderr
-
-
-def _is_up_to_date(error: subprocess.CalledProcessError) -> bool:
-    return (
-        "Everything up-to-date" in error.stdout
-        or "Everything up-to-date" in error.stderr
-        or "Already up to date" in error.stdout
-        or "Already up to date" in error.stderr
-        or "up to date" in error.stdout
-        or "up to date" in error.stderr
-    )
-
-
-def _configure_log_file() -> None:
-    """Attach a rotating file handler so failure details land in user data."""
-    if any(isinstance(handler, RotatingFileHandler) for handler in LOGGER.handlers):
-        return
-    config_dir = Path(
-        os.environ.get("HELOWRITE_CONFIG_DIR", Path.home() / ".config" / "helowrite")
-    )
-    log_file = config_dir / "git_sync_errors.log"
-    try:
-        log_file.parent.mkdir(parents=True, exist_ok=True)
-        handler = RotatingFileHandler(
-            log_file, maxBytes=100_000, backupCount=1, encoding="utf-8"
-        )
-        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-        LOGGER.addHandler(handler)
-    except OSError:
-        # Logging is best-effort; failures still surface on stderr via the root logger.
-        pass
+    return "No stash entries found" in (error.stderr or "")
 
 
 def _write_log(message: str) -> None:
     """Record git sync failure details for later diagnosis."""
-    _configure_log_file()
+    config_dir = Path(
+        os.environ.get("HELOWRITE_CONFIG_DIR", Path.home() / ".config" / "helowrite")
+    )
+    configure_rotating_logger(LOGGER, config_dir / "git_sync_errors.log")
     LOGGER.error("%s", message)

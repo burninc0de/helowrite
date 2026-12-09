@@ -7,12 +7,10 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import DirectoryTree
 
-from utils import detect_language, has_nerd_fonts
+from utils import has_nerd_fonts
 
 if TYPE_CHECKING:
     from app import HeloWrite
-
-from .editor import HeloWriteTextArea
 
 
 class FileOpenPanel(Vertical):
@@ -84,15 +82,7 @@ class FileOpenPanel(Vertical):
         file_path = Path(event.path)
         if file_path.is_file():
             app = cast("HeloWrite", self.app)
-            app.file_path = file_path
-            app.language = detect_language(file_path)
-            try:
-                content = app.read_text_file(file_path, show_encoding_notice=True)
-                editor = app.query_one("#editor", HeloWriteTextArea)
-                editor.language = None if app.language == "text" else app.language
-                editor.load_text(content)
-                app._original_text = content
-                app.show_message(f"Loaded: {file_path}")
+            if app.open_file(file_path):
                 app.is_dirty = False
                 app.update_status()
                 app._update_file_watcher()
@@ -101,8 +91,6 @@ class FileOpenPanel(Vertical):
                     app.config.set_last_file_path(str(file_path))
                 # Add to recent files
                 app.config.add_recent_file(str(file_path))
-            except Exception as e:
-                app.show_message(f"Error loading file: {e}")
         # remove panel after selection
         try:
             self.remove()

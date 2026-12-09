@@ -83,6 +83,17 @@ def test_recent_files_move_existing_to_front(temp_config_dir: Path) -> None:
     assert config.get_recent_files()[0] == "/tmp/file1.md"
 
 
+def test_recent_files_can_be_removed(temp_config_dir: Path) -> None:
+    config = Config(config_dir=temp_config_dir)
+    for idx in range(3):
+        config.add_recent_file(f"/tmp/file{idx}.md")
+
+    config.remove_recent_file("/tmp/file1.md")
+    config.remove_recent_file("/tmp/not-present.md")
+
+    assert config.get_recent_files() == ["/tmp/file2.md", "/tmp/file0.md"]
+
+
 def test_smart_quote_replacements_defaults_and_persistence(
     temp_config_dir: Path,
 ) -> None:

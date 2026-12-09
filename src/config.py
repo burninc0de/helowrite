@@ -220,6 +220,15 @@ class Config:
         config["recent_files"] = "|".join(recent[:5])
         self._save_config(config)
 
+    def remove_recent_file(self, path: str) -> None:
+        """Remove a file from the recent files list, if present."""
+        config = self._load_config()
+        recent = [f for f in config.get("recent_files", "").split("|") if f]
+        if path in recent:
+            recent.remove(path)
+            config["recent_files"] = "|".join(recent)
+            self._save_config(config)
+
     def get_obsidian_vault_path(self) -> str:
         """Get the Obsidian vault path."""
         return self._get_str("obsidian_vault_path", "")
