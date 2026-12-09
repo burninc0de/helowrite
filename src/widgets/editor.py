@@ -23,7 +23,7 @@ class HeloWriteTextArea(TextArea):
 
     @property
     def app(self) -> "HeloWrite":
-        return super().app  # type: ignore[return-value]  # ty: ignore[invalid-return-type]
+        return super().app  # type: ignore[return-value]  # ty: ignore[invalid-explicit-return]
 
     BINDINGS = [
         binding
