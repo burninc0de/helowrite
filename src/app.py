@@ -335,17 +335,6 @@ class HeloWrite(App):
     def find_active_match_index(self, value: int) -> None:
         self.search_state.active_match_index = value
 
-    def reload_snippets(self) -> None:
-        """Reload snippets from config file."""
-        self._snippets = self.config.get_snippets()
-        self._snippet_triggers_sorted = sorted_triggers(list(self._snippets.keys()))
-        try:
-            editor = self.query_one("#editor", HeloWriteTextArea)
-            editor._build_highlight_map()
-            editor.refresh()
-        except Exception:
-            pass
-
     def compose(self) -> ComposeResult:
         """Create child widgets for the app."""
         yield Header()
@@ -444,10 +433,7 @@ class HeloWrite(App):
                     and str(self.file_path) == self.config.get_last_file_path()
                 ):
                     saved_cursor = self.config.get_last_cursor_position()
-                    lines = content.split("\n")
-                    valid_line = max(0, min(saved_cursor[0], len(lines) - 1))
-                    valid_col = max(0, min(saved_cursor[1], len(lines[valid_line])))
-                    editor.cursor_location = (valid_line, valid_col)
+                    editor.cursor_location = self._clamp_cursor(saved_cursor, content)
                 self.show_message(f"Loaded: {self.file_path}")
             except Exception as e:
                 self.show_message(f"Error loading file: {e}")
@@ -550,6 +536,14 @@ class HeloWrite(App):
     def _count_words(text: str) -> int:
         """Count words in editor content."""
         return len(text.split())
+
+    @staticmethod
+    def _clamp_cursor(cursor: tuple[int, int], content: str) -> tuple[int, int]:
+        """Clamp a (line, column) cursor position to the bounds of content."""
+        lines = content.split("\n")
+        valid_line = max(0, min(cursor[0], len(lines) - 1))
+        valid_col = max(0, min(cursor[1], len(lines[valid_line])))
+        return (valid_line, valid_col)
 
     def _flush_status_update(self) -> None:
         """Apply a debounced status update."""
@@ -708,53 +702,22 @@ class HeloWrite(App):
             else highlight_color
         )
 
-        editor._theme.syntax_styles["snippet"] = Style(
-            color=token_color,
-            bold=True,
-        )
-        editor._theme.syntax_styles["markdown_heading"] = Style(
-            color=token_color,
-            bold=True,
-        )
-        editor._theme.syntax_styles["markdown_link"] = Style(
-            color=token_color,
-            underline=True,
-        )
-        editor._theme.syntax_styles["markdown_image"] = Style(
-            color=token_color,
-            italic=True,
-        )
-        editor._theme.syntax_styles["markdown_blockquote"] = Style(
-            color=token_color,
-            dim=True,
-        )
-        editor._theme.syntax_styles["markdown_italic"] = Style(
-            color=token_color,
-            italic=True,
-        )
-        editor._theme.syntax_styles["markdown_bold"] = Style(
-            color=token_color,
-            bold=True,
-        )
-        editor._theme.syntax_styles["markdown_code"] = Style(
-            color=token_color,
-        )
-        editor._theme.syntax_styles["markdown_codeblock"] = Style(
-            color=token_color,
-            bold=True,
-        )
-        editor._theme.syntax_styles["markdown_strikethrough"] = Style(
-            color=token_color,
-            strike=True,
-        )
-        editor._theme.syntax_styles["markdown_list"] = Style(
-            color=token_color,
-            bold=True,
-        )
-        editor._theme.syntax_styles["markdown_task"] = Style(
-            color=token_color,
-            bold=True,
-        )
+        token_styles = [
+            ("snippet", Style(color=token_color, bold=True)),
+            ("markdown_heading", Style(color=token_color, bold=True)),
+            ("markdown_link", Style(color=token_color, underline=True)),
+            ("markdown_image", Style(color=token_color, italic=True)),
+            ("markdown_blockquote", Style(color=token_color, dim=True)),
+            ("markdown_italic", Style(color=token_color, italic=True)),
+            ("markdown_bold", Style(color=token_color, bold=True)),
+            ("markdown_code", Style(color=token_color)),
+            ("markdown_codeblock", Style(color=token_color, bold=True)),
+            ("markdown_strikethrough", Style(color=token_color, strike=True)),
+            ("markdown_list", Style(color=token_color, bold=True)),
+            ("markdown_task", Style(color=token_color, bold=True)),
+        ]
+        for name, style in token_styles:
+            editor._theme.syntax_styles[name] = style
         editor._theme.syntax_styles["search_result"] = Style(
             bgcolor=highlight_color,
             color=self.current_theme.background,
@@ -925,15 +888,21 @@ class HeloWrite(App):
         """Open recent files dialog (F5)."""
         self.push_screen(RecentFilesScreen())
 
-    def action_create_daily_note(self):
-        """Create daily note in Obsidian vault (Alt+D)."""
+    def _vault_path_or_none(self) -> Optional[str]:
+        """Return the configured vault path, or None (with a message) if unusable."""
         vault_path = self.config.get_obsidian_vault_path()
         if not vault_path:
             self.show_message("Please set Obsidian vault path in settings (F3)")
-            return
-
+            return None
         if not os.path.exists(vault_path):
             self.show_message("Vault path does not exist")
+            return None
+        return vault_path
+
+    def action_create_daily_note(self):
+        """Create daily note in Obsidian vault (Alt+D)."""
+        vault_path = self._vault_path_or_none()
+        if vault_path is None:
             return
 
         date_str = datetime.datetime.now().strftime("%Y-%m-%d")
@@ -971,13 +940,8 @@ class HeloWrite(App):
 
     def action_change_to_vault(self):
         """Change working directory to Obsidian vault path."""
-        vault_path = self.config.get_obsidian_vault_path()
-        if not vault_path:
-            self.show_message("Please set Obsidian vault path in settings (F3)")
-            return
-
-        if not os.path.exists(vault_path):
-            self.show_message("Vault path does not exist")
+        vault_path = self._vault_path_or_none()
+        if vault_path is None:
             return
 
         try:
@@ -1092,25 +1056,25 @@ class HeloWrite(App):
         """Show about dialog."""
         self.push_screen(AboutScreen())
 
-    def action_increase_width(self):
-        """Increase editor width by 5%."""
+    def _adjust_editor_width(self, delta: int) -> None:
+        """Adjust the editor width by delta percent and persist it."""
         editor = self.query_one("#editor", HeloWriteTextArea)
-        current_width = self.editor_width
-        new_width = min(current_width + 5, 100)
+        if delta > 0:
+            new_width = min(self.editor_width + delta, 100)
+        else:
+            new_width = max(self.editor_width + delta, 20)
         self.editor_width = new_width
         editor.styles.width = f"{new_width}%"
         self.config.set_editor_width(new_width)
         self.show_message(f"Editor width: {new_width}%")
 
+    def action_increase_width(self):
+        """Increase editor width by 5%."""
+        self._adjust_editor_width(5)
+
     def action_decrease_width(self):
         """Decrease editor width by 5%."""
-        editor = self.query_one("#editor", HeloWriteTextArea)
-        current_width = self.editor_width
-        new_width = max(current_width - 5, 20)
-        self.editor_width = new_width
-        editor.styles.width = f"{new_width}%"
-        self.config.set_editor_width(new_width)
-        self.show_message(f"Editor width: {new_width}%")
+        self._adjust_editor_width(-5)
 
     def action_select_all(self):
         """Select all text in the editor."""
@@ -1277,16 +1241,18 @@ class HeloWrite(App):
 
     def action_git_pull_vault(self):
         """Pull remote changes to vault repository (Alt+J)."""
-        vault_path = self.config.get_obsidian_vault_path()
-        if not vault_path:
-            self.show_message("Please set Obsidian vault path in settings (F3)")
-            return
-
-        if not os.path.exists(vault_path):
-            self.show_message("Vault path does not exist")
+        vault_path = self._vault_path_or_none()
+        if vault_path is None:
             return
 
         self.run_worker(self._async_git_pull_vault(vault_path))
+
+    def _reload_file_panel(self) -> None:
+        """Refresh the file-open panel tree if the panel is mounted."""
+        panel = self.query("#file-open-panel")
+        if panel:
+            tree = cast(DirectoryTree, panel.first().query_one("#file-tree-panel"))
+            tree.reload()
 
     def action_change_to_parent_dir(self):
         """Change working directory to parent directory (Alt+Up)."""
@@ -1296,11 +1262,7 @@ class HeloWrite(App):
             self.dir_stack.append(current_dir)
             os.chdir(parent_dir)
             self.show_message(f"Changed directory to: {parent_dir}")
-            # Refresh file manager if open
-            panel = self.query("#file-open-panel")
-            if panel:
-                tree = cast(DirectoryTree, panel.first().query_one("#file-tree-panel"))
-                tree.reload()
+            self._reload_file_panel()
         else:
             self.show_message("Already at root directory")
 
@@ -1310,11 +1272,7 @@ class HeloWrite(App):
             target_dir = self.dir_stack.pop()
             os.chdir(target_dir)
             self.show_message(f"Changed directory to: {target_dir}")
-            # Refresh file manager if open
-            panel = self.query("#file-open-panel")
-            if panel:
-                tree = cast(DirectoryTree, panel.first().query_one("#file-tree-panel"))
-                tree.reload()
+            self._reload_file_panel()
         else:
             self.show_message("No previous directory to go back to")
 
@@ -1340,10 +1298,7 @@ class HeloWrite(App):
     def _apply_git_sync_result(self, result: GitSyncResult) -> None:
         """Apply git sync side effects and show user feedback."""
         if result.refresh_file_panel:
-            panel = self.query("#file-open-panel")
-            if panel:
-                tree = cast(DirectoryTree, panel.first().query_one("#file-tree-panel"))
-                tree.reload()
+            self._reload_file_panel()
 
         if result.reload_current_file:
             self.reload_file_content()
@@ -1390,10 +1345,7 @@ class HeloWrite(App):
                 finally:
                     self._suppress_change_tracking = False
                 # Restore cursor position, clamped to new content bounds
-                lines = content.split("\n")
-                valid_line = max(0, min(saved_cursor[0], len(lines) - 1))
-                valid_col = max(0, min(saved_cursor[1], len(lines[valid_line])))
-                editor.cursor_location = (valid_line, valid_col)
+                editor.cursor_location = self._clamp_cursor(saved_cursor, content)
                 self._original_text = content
                 self.is_dirty = False
                 self.update_status()

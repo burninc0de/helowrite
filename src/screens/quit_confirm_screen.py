@@ -71,5 +71,3 @@ class QuitConfirmScreen(ModalScreen):
             app.exit()
         elif event.key == "q":
             app.exit()
-        elif event.key == "q":
-            app.exit()

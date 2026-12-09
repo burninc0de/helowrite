@@ -361,14 +361,6 @@ class SettingsScreen(ModalScreen):
         if event.checkbox.id == "smart-quotes-checkbox":
             self._set_smart_quote_rows_visible(event.value)
 
-    def _is_typing_in_input(self) -> bool:
-        """Check if currently focused on an input field."""
-        try:
-            focused = self.screen.focused
-            return isinstance(focused, Input)
-        except Exception:
-            return False
-
     def save_settings(self):
         """Save settings and apply them."""
         try:
